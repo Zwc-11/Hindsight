@@ -66,6 +66,7 @@ def test_touching_the_limit_is_not_a_fill_and_a_quiet_bar_fills_nothing() -> Non
     assert len(fill_orders(b, order([10], 1, 99.0, good_for=3), FREE)) == 0
     assert fill_orders(b, order([10], 1, 99.5, good_for=3), FREE).entry_bar.tolist() == [2]
     assert fill_orders(b, order([10], -1, 100.5, good_for=3), FREE).entry_bar.tolist() == [2]
+    assert len(fill_orders(b, order([10], 1, 99.5, good_for=3), FREE, least_traded=1)) == 0
 
 
 def test_target_stop_and_the_end_of_the_data() -> None:

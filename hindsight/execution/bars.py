@@ -132,10 +132,12 @@ def fill_orders(
     *,
     funding: Funding | None = None,
     one_at_a_time: bool = True,
+    least_traded: float = 0.0,
 ) -> Trades:
     """Every order that filled. With `one_at_a_time` an order placed while a position is open is
-    ignored, because the rule would not have placed it."""
-    entries = _entry_bars(bars, orders)
+    ignored, because the rule would not have placed it. A bar in which no more than `least_traded`
+    changed hands is too thin to fill an order."""
+    entries = _entry_bars(bars, orders, least_traded)
     rows: list[tuple[int, int, int, int, float, float, float, float]] = []
     reasons: list[str] = []
     paid = None if funding is None else np.append(0.0, np.cumsum(funding.rate))
@@ -165,7 +167,7 @@ def fill_orders(
     return Trades(order, sides, first_bar, last_bar, t[4], t[5], t[6], t[7], reasons)
 
 
-def _entry_bars(bars: Bars, orders: Orders) -> I64:
+def _entry_bars(bars: Bars, orders: Orders, least_traded: float) -> I64:
     """The bar in which each order fills, or -1."""
     first = np.searchsorted(bars.open_at, orders.placed_at, side="left")
     out = np.full(len(first), _NONE, dtype=np.int64)
@@ -175,7 +177,7 @@ def _entry_bars(bars: Bars, orders: Orders) -> I64:
     for step in range(orders.good_for):
         at = np.minimum(first + step, len(bars) - 1)
         beyond = np.where(buys, bars.low[at] < orders.limit, bars.high[at] > orders.limit)
-        open_order = (out == _NONE) & (first + step < len(bars)) & (bars.traded[at] > 0)
+        open_order = (out == _NONE) & (first + step < len(bars)) & (bars.traded[at] > least_traded)
         out = np.where(open_order & (market | beyond), at, out)
     return out
 
