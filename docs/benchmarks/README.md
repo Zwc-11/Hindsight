@@ -15,7 +15,10 @@ Artifacts:
 - [2026-07-07 local Hyperliquid flagship Phase 0](2026-07-07-flagship)
   covers BTC/ETH/SOL over 30 local lake dates with recorded trades, top-of-book
   partitions, asset-context funding series, eight clean policy trials, and eight
-  purged folds. Raw market data is not committed.
+  purged folds. Raw market data is not committed. **Three policies
+  (`large_trade_filter`, `small_trade_filter`, `price_above_median`) and the PBO
+  used whole-sample medians and need a new run**; see the correction in the main
+  README.
 - [2026-07-02 local Hyperliquid SOL benchmark](2026-07-02-local-hyperliquid-sol-20260527)
   uses a local real Hyperliquid lake file and commits provenance plus benchmark
   output only. Raw market data is not committed.

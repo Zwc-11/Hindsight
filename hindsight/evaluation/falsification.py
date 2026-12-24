@@ -6,13 +6,14 @@ detection, the suite fails. This is the harness proving it can catch itself
 lying: nobody trusts a backtester's "no leakage" verdict unless it can also
 demonstrate its alarms actually fire.
 
-Five injected defects, each paired with the probe that must catch it:
+Six injected defects, each paired with the probe that must catch it:
 
 * ``label_lookahead``      -> ``lookahead_perturbation``
 * ``feature_from_future``  -> ``target_leakage``
 * ``survivorship``         -> ``survivorship``
 * ``fold_contamination``   -> ``temporal_overlap``
 * ``fee_slippage_zeroing`` -> ``zero_cost_execution``
+* ``whole_sample_statistic`` -> ``future_dependence``
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from typing import Any
 
 from hindsight.core.hashing import stable_hash
 from hindsight.data.hyperliquid_adapter import HyperliquidLakeAdapter, HyperliquidMarkoutRecord
+from hindsight.evaluation.benchmark import QuotePolicy
 from hindsight.evaluation.leakage import (
     probe_lookahead_perturbation,
     probe_survivorship,
@@ -33,15 +35,17 @@ from hindsight.evaluation.leakage import (
     probe_temporal_overlap,
     probe_zero_cost_execution,
 )
+from hindsight.evaluation.policy_audit import audit_quote_policies
 from hindsight.evaluation.walk_forward import LabelInterval, WalkForwardFold
 
-FALSIFICATION_SCHEMA_VERSION = "1.1.0"
+FALSIFICATION_SCHEMA_VERSION = "1.2.0"
 FALSIFICATION_CASES = (
     "label_lookahead",
     "feature_from_future",
     "survivorship",
     "fold_contamination",
     "fee_slippage_zeroing",
+    "whole_sample_statistic",
 )
 _EVIDENCE_LIMIT = 12
 
@@ -132,6 +136,9 @@ def run_falsification_on_records(
         _case_survivorship(),
         _case_fold_contamination(selected, label_horizon_seconds=label_horizon_seconds),
         _case_fee_slippage_zeroing(),
+        _case_whole_sample_statistic(
+            selected, horizon=timedelta(seconds=label_horizon_seconds)
+        ),
     )
     all_caught = all(case.caught for case in cases)
     run_hash = stable_hash(
@@ -318,6 +325,31 @@ def _case_fee_slippage_zeroing() -> FalsificationCase:
         evidence=_limited_evidence(zeroed),
         detail="Zero fees and zero slippage book a fill no real account ever receives.",
         evidence_count=len(zeroed),
+    )
+
+
+def _case_whole_sample_statistic(
+    records: Sequence[HyperliquidMarkoutRecord],
+    *,
+    horizon: timedelta,
+) -> FalsificationCase:
+    """A threshold set at the average of the whole sample. Its name gives nothing away."""
+
+    def build(rows: list[HyperliquidMarkoutRecord]) -> tuple[QuotePolicy, ...]:
+        usual = sum(row.price for row in rows) / len(rows)
+        mask = tuple(row.price >= usual for row in rows)
+        return (QuotePolicy(name="price_above_average", quote_mask=mask, feature_names=("price",)),)
+
+    violations = audit_quote_policies(build, list(records), horizon=horizon)
+    where = tuple(index for violation in violations for index in violation.indices)
+    return FalsificationCase(
+        defect="whole_sample_statistic",
+        probe="future_dependence",
+        caught=bool(violations),
+        statistic=f"earlier quotes changed at {len(where)} cut(s) when only later data changed",
+        evidence=_limited_evidence(f"cut[{index}]" for index in where),
+        detail="An average over the whole sample contains prices that had not been traded yet.",
+        evidence_count=len(where),
     )
 
 

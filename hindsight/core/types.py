@@ -39,6 +39,7 @@ class OrderIntent:
     time_in_force: TimeInForce
     limit_price: float | None
     strategy_name: str
+    expires_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if self.quantity <= 0:
@@ -49,6 +50,16 @@ class OrderIntent:
             raise ValueError("limit orders require limit_price")
         if self.limit_price is not None and self.limit_price <= 0:
             raise ValueError("limit_price must be positive when provided")
+        if self.expires_at is not None and self.expires_at <= self.timestamp:
+            raise ValueError("expires_at must be after the order timestamp")
+
+
+@dataclass(frozen=True, slots=True)
+class CancelIntent:
+    """A strategy's request to cancel one of its open orders; it takes effect after latency."""
+
+    order_id: str
+    timestamp: datetime
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,14 +15,14 @@ from hindsight.core.events import (
     KlineEvent,
     Side,
 )
-from hindsight.core.types import Fill, OrderIntent, OrderType, TimeInForce
+from hindsight.core.types import CancelIntent, Fill, OrderIntent, OrderType, TimeInForce
 from hindsight.execution.config import ExecConfig
-from hindsight.execution.funding import funding_payment
+from hindsight.execution.funding import FundingRate, funding_payment, next_funding_time
 from hindsight.execution.simulator import ExecutionSimulator
 from hindsight.execution.slippage import apply_slippage
-from hindsight.pit.view import PointInTimeView
+from hindsight.pit.view import LookaheadError, PointInTimeView
 from hindsight.portfolio.accounting import Portfolio
-from hindsight.strategy.base import NoopStrategy
+from hindsight.strategy.base import Intent, NoopStrategy
 from hindsight.strategy.baselines.momentum import MomentumStrategy
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -54,7 +54,9 @@ class EmitOnceStrategy:
                 side=self.side,
                 quantity=self.quantity,
                 order_type=self.order_type,
-                time_in_force=TimeInForce.IOC,
+                time_in_force=(
+                    TimeInForce.GTC if self.order_type is OrderType.LIMIT else TimeInForce.IOC
+                ),
                 limit_price=self.limit_price,
                 strategy_name=self.name,
             ),
@@ -388,3 +390,203 @@ def test_momentum_strategy_emits_on_kline_breakout() -> None:
         MomentumStrategy(symbol="BTCUSDT", quantity=0, lookback_bars=1, threshold_bps=1)
     with pytest.raises(ValueError, match="threshold"):
         MomentumStrategy(symbol="BTCUSDT", quantity=1, lookback_bars=1, threshold_bps=-1)
+
+
+@dataclass(slots=True)
+class Script:
+    """Sends the given orders after the event with that sequence number."""
+
+    orders: dict[int, list[Intent]]
+    name: str = "script"
+    visible: list[tuple[int, int]] = field(default_factory=list)
+
+    def on_start(self) -> None:
+        return None
+
+    def on_event(self, event: CanonicalEvent, view: PointInTimeView) -> Sequence[Intent]:
+        held = sum(len(x) for x in (view._trades, view._books, view._klines))
+        self.visible.append((event.sequence, held))
+        assert not view._pending
+        return self.orders.get(event.sequence, [])
+
+    def on_fill(self, fill: Fill) -> None:
+        return None
+
+    def on_finish(self) -> None:
+        return None
+
+
+def limit(
+    side: Side,
+    price: float,
+    *,
+    seconds: int = 0,
+    tif: TimeInForce = TimeInForce.GTC,
+    expires: int | None = None,
+) -> OrderIntent:
+    return OrderIntent(
+        order_id="L",
+        symbol="BTCUSDT",
+        timestamp=NOW + timedelta(seconds=seconds),
+        side=side,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        time_in_force=tif,
+        limit_price=price,
+        strategy_name="script",
+        expires_at=None if expires is None else NOW + timedelta(seconds=expires),
+    )
+
+
+def fills_of(
+    orders: dict[int, list[Intent]], events: list[CanonicalEvent], latency_ms: int = 0
+) -> tuple[Fill, ...]:
+    result = ExecutionSimulator(config(latency_ms=latency_ms)).run(
+        events=events, strategy=Script(orders), symbol="BTCUSDT"
+    )
+    return result.fills
+
+
+def bar(minute: int, low: float, high: float) -> KlineEvent:
+    """A bar that really lasts a minute, known when it closes."""
+    opened = NOW + timedelta(minutes=minute)
+    closed = opened + timedelta(milliseconds=59_999)
+    middle = (low + high) / 2
+    return KlineEvent(
+        symbol="BTCUSDT",
+        timestamp=closed,
+        sequence=minute,
+        interval="1m",
+        open_time=opened,
+        close_time=closed,
+        open_price=middle,
+        high_price=high,
+        low_price=low,
+        close_price=middle,
+        volume=5,
+        trade_count=1,
+    )
+
+
+def test_a_strategy_is_handed_one_event_at_a_time() -> None:
+    strategy = Script({})
+    events: list[CanonicalEvent] = [kline(0, 100), agg_trade(10, 100, 1, 1), book(1)]
+    ExecutionSimulator(config()).run(events=events, strategy=strategy, symbol="BTCUSDT")
+    assert strategy.visible == [(0, 1), (1, 2), (101, 3)]
+    view = PointInTimeView(ReplayClock(NOW))
+    with pytest.raises(LookaheadError, match="before it happens"):
+        view.observe(kline(1, 100))
+
+
+def test_a_bar_cannot_be_known_before_it_closes() -> None:
+    with pytest.raises(ValueError, match="close_time"):
+        KlineEvent(
+            symbol="BTCUSDT",
+            timestamp=NOW,
+            sequence=0,
+            interval="1m",
+            open_time=NOW,
+            close_time=NOW + timedelta(minutes=1),
+            open_price=1,
+            high_price=1,
+            low_price=1,
+            close_price=1,
+            volume=1,
+            trade_count=1,
+        )
+
+
+def test_an_order_cannot_be_dated_back() -> None:
+    events: list[CanonicalEvent] = [kline(0, 100), kline(1, 90), kline(2, 95)]
+    with pytest.raises(LookaheadError, match="dated before"):
+        fills_of({1: [limit(Side.BUY, 95, seconds=0)]}, events)
+
+
+def test_a_trade_at_the_limit_does_not_fill_and_one_beyond_it_does() -> None:
+    order: dict[int, list[Intent]] = {0: [limit(Side.BUY, 99)]}
+    at_limit = agg_trade(60, price=99, quantity=1, sequence=10)
+    beyond = agg_trade(70, price=98.9, quantity=1, sequence=11)
+    assert fills_of(order, [kline(0, 100), at_limit]) == ()
+    (fill,) = fills_of(order, [kline(0, 100), at_limit, beyond])
+    assert (fill.timestamp, fill.price) == (beyond.timestamp, 99)
+
+
+def test_orders_expire_and_can_be_cancelled_after_latency() -> None:
+    late = agg_trade(61, price=90, quantity=1, sequence=10)
+    assert fills_of({0: [limit(Side.BUY, 99, expires=60)]}, [kline(0, 100), late]) == ()
+    assert len(fills_of({0: [limit(Side.BUY, 99, expires=61)]}, [kline(0, 100), late])) == 1
+    note = agg_trade(10, price=100, quantity=1, sequence=5)
+    stop = CancelIntent(order_id="L", timestamp=note.timestamp)
+    orders: dict[int, list[Intent]] = {0: [limit(Side.BUY, 99)], 5: [stop, stop]}
+    events: list[CanonicalEvent] = [kline(0, 100), note, late]
+    assert fills_of(orders, events, latency_ms=1_000) == ()
+    # The cancel is still on its way when the price arrives, so the order fills.
+    assert len(fills_of(orders, events, latency_ms=51_500)) == 1
+    assert len(fills_of(orders, [*events[:2], agg_trade(12, 90, 1, 6)], latency_ms=3_000)) == 1
+    with pytest.raises(ValueError, match="expires_at"):
+        limit(Side.BUY, 99, seconds=5, expires=5)
+
+
+def test_a_limit_order_that_crosses_the_book_pays_the_taker_fee_at_the_touch() -> None:
+    (buy,) = fills_of({0: [limit(Side.BUY, 105)]}, [kline(0, 100), book(1)])
+    assert (buy.liquidity, buy.price) == ("taker", pytest.approx(101 * 1.0001))
+    (sell,) = fills_of({0: [limit(Side.SELL, 98.995)]}, [kline(0, 100), book(1)])
+    assert (sell.liquidity, sell.price) == ("taker", 98.995)  # slippage stops at the limit
+    # One that did not cross on arrival rests, and a later quote cannot fill it.
+    resting: dict[int, list[Intent]] = {0: [limit(Side.BUY, 100)]}
+    lower = book(2).model_copy(update={"bid_price": 90.0, "ask_price": 91.0})
+    assert fills_of(resting, [kline(0, 100), book(1), lower]) == ()
+
+
+def test_an_immediate_order_fills_at_once_or_not_at_all() -> None:
+    ioc = TimeInForce.IOC
+    near: dict[int, list[Intent]] = {0: [limit(Side.BUY, 100, tif=ioc)]}
+    print_below = agg_trade(200, price=90, quantity=1, sequence=300)
+    assert fills_of(near, [kline(0, 100), book(1), print_below]) == ()
+    (taken,) = fills_of({0: [limit(Side.BUY, 102, tif=ioc)]}, [kline(0, 100), book(1)])
+    assert taken.liquidity == "taker"
+
+
+def test_a_bar_fills_a_limit_order_only_if_it_opened_after_the_order() -> None:
+    order = limit(Side.BUY, 95, seconds=60)
+    events: list[CanonicalEvent] = [bar(0, 99, 101), bar(1, 90, 101), bar(2, 94, 101)]
+    # Sent as bar 0 closes, active from 1:00.000, the moment bar 1 opens.
+    (fill,) = fills_of({0: [order]}, events)
+    assert (fill.timestamp, fill.price, fill.flags) == (
+        events[1].timestamp,
+        95,
+        ("filled_inside_bar",),
+    )
+    # With latency the order arrives inside bar 1, whose low may be older than the order.
+    (later,) = fills_of({0: [order]}, events, latency_ms=250)
+    assert later.timestamp == events[2].timestamp
+    assert fills_of({0: [limit(Side.SELL, 101, seconds=60)]}, events) == ()
+
+
+def test_funding_is_owed_by_whoever_held_the_position_when_it_fell_due() -> None:
+    assert next_funding_time(NOW, 8) == NOW + timedelta(hours=8)
+    assert next_funding_time(NOW + timedelta(hours=9), 8) == NOW + timedelta(hours=16)
+    strategy = EmitOnceStrategy(order_type=OrderType.MARKET, side=Side.BUY, quantity=1)
+    rates = [
+        FundingRate(NOW + timedelta(seconds=30), 1_000),  # before the order fills
+        FundingRate(NOW + timedelta(minutes=2), 10),
+        FundingRate(NOW + timedelta(minutes=9), 1_000),  # after the last event
+    ]
+    result = ExecutionSimulator(config(latency_ms=30_000)).run(
+        events=[kline(0, 100), kline(1, 101), kline(3, 150)],
+        strategy=strategy,
+        symbol="BTCUSDT",
+        funding_rates=rates,
+    )
+    # Charged at 2:00 on the last price known then, 101, not on the 150 that came later.
+    assert result.final_state.funding_paid == pytest.approx(101 * 0.001)
+
+
+def test_funding_before_the_first_price_is_skipped() -> None:
+    depth = BookDepthEvent(
+        symbol="BTCUSDT", timestamp=NOW, sequence=1, percentage=0.1, depth=1, notional=100
+    )
+    result = ExecutionSimulator(config(funding_rate_bps=None, funding_interval_hours=1)).run(
+        events=[depth, kline(90, 100)], strategy=NoopStrategy(), symbol="BTCUSDT"
+    )
+    assert result.warnings == ()

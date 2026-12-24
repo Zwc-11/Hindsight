@@ -175,6 +175,10 @@ class KlineEvent(BaseEvent):
             raise ValueError("kline high/low must contain open and close")
         if self.close_time < self.open_time:
             raise ValueError("close_time must be >= open_time")
+        # A bar is only known once it has closed. Stamping it with its open time would hand a
+        # strategy the close, the high and the low of a bar that is still being traded.
+        if self.timestamp < self.close_time:
+            raise ValueError("kline timestamp must be >= close_time")
         return self
 
 

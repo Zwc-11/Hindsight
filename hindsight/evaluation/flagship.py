@@ -32,6 +32,8 @@ from hindsight.evaluation.falsification import (
     run_falsification_on_records,
     write_falsification_json,
 )
+from hindsight.evaluation.leakage import LeakageReport
+from hindsight.evaluation.policy_audit import audit_quote_policies
 from hindsight.evaluation.walk_forward import purged_walk_forward_folds
 from hindsight.reporting.html_report import write_html_report
 from hindsight.reporting.leaderboard import write_leaderboard_csv
@@ -241,6 +243,10 @@ def run_flagship_benchmark(
         purge=timedelta(seconds=purge_seconds),
         embargo=timedelta(seconds=embargo_seconds),
     )
+    peeks = audit_quote_policies(
+        phase0_policy_suite, records, horizon=timedelta(seconds=label_horizon_seconds)
+    )
+    LeakageReport(peeks).raise_for_hard_violations()
     policies = phase0_policy_suite(records)
     leaky_policy = leaky_markout_policy(records, horizon_key=horizon)
     leakage_payload = quote_policy_leakage_payload(

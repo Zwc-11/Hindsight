@@ -337,7 +337,7 @@ def test_benchmark_cli_writes_leaderboard(tmp_path: Path) -> None:
     assert report["meta"]["report_schema"] == 2
     assert report["comparison"]["verdict"] == "blocked"
     assert report["falsification"]["available"] is True
-    assert report["falsification"]["caught"] == report["falsification"]["defects"] == 5
+    assert report["falsification"]["caught"] == report["falsification"]["defects"] == 6
     leakage = json.loads((output / "leakage.json").read_text(encoding="utf-8"))
     assert leakage["verdict"] == "pass"
     assert all(audit["verdict"] == "pass" for audit in leakage["audits"])

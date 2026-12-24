@@ -108,7 +108,7 @@ def test_flagship_benchmark_writes_artifact_only_outputs(tmp_path: Path) -> None
     assert len(report["fold_heatmap"]["cells"]) == 64
     assert report["probes"]["verdict"] == "fail"
     assert report["falsification"]["available"] is True
-    assert report["falsification"]["caught"] == report["falsification"]["defects"] == 5
+    assert report["falsification"]["caught"] == report["falsification"]["defects"] == 6
     assert any(item["policy_name"] == "leaky" for item in report["probes"]["items"])
     falsification = json.loads(artifacts.falsification_path.read_text(encoding="utf-8"))
     assert falsification["all_caught"] is True

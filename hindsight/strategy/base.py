@@ -6,8 +6,10 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from hindsight.core.events import CanonicalEvent
-from hindsight.core.types import Fill, OrderIntent
+from hindsight.core.types import CancelIntent, Fill, OrderIntent
 from hindsight.pit.view import PointInTimeView
+
+type Intent = OrderIntent | CancelIntent
 
 
 class Strategy(Protocol):
@@ -17,7 +19,7 @@ class Strategy(Protocol):
 
     def on_start(self) -> None: ...
 
-    def on_event(self, event: CanonicalEvent, view: PointInTimeView) -> Sequence[OrderIntent]: ...
+    def on_event(self, event: CanonicalEvent, view: PointInTimeView) -> Sequence[Intent]: ...
 
     def on_fill(self, fill: Fill) -> None: ...
 

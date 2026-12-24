@@ -26,15 +26,47 @@ data and shows the intended leakage-audit behavior.
 Hindsight is an evaluation harness, not an execution-research simulator. Fill
 model: market orders fill as takers at the touch when top-of-book is available
 with linear impact slippage; the kline-close fallback is flagged
-`top_of_book_missing`. Limit orders fill as makers at the limit price only when
-a trade prints through it, capped at `participation_cap * print_size`. There is
-no queue-position model. Orders activate after `latency_ms`. Funding accrues
-every `funding_interval_hours` at a flat configured rate, not a historical
-funding series. Fee bps are configurable; the default smoke config uses
-Hyperliquid's published base perps tier of 1.5 bps maker and 4.5 bps taker, but
-real accounts can have tier discounts or maker rebates. No live trading. Bundled
-data labels live in
+`top_of_book_missing`. A limit order fills as a maker at its limit price only
+when a trade prints strictly through it, capped at
+`participation_cap * print_size`; one that crosses the first book it meets pays
+the taker fee at the touch. Orders can expire (`expires_at`), be cancelled
+(`CancelIntent`) or be immediate-or-cancel. There is no queue-position model.
+Orders activate after `latency_ms`. Funding is owed by whoever held the position
+when it fell due: pass the rates that were charged (`funding_rates`), or a flat
+configured rate accrues every `funding_interval_hours` on the UTC clock. Fee bps
+are configurable; the default smoke config uses Hyperliquid's published base
+perps tier of 1.5 bps maker and 4.5 bps taker, but real accounts can have tier
+discounts or maker rebates. No live trading. Bundled data labels live in
 [examples/sample_data/data_manifest.json](examples/sample_data/data_manifest.json).
+
+## No strategy can see the future
+
+Four things enforce it, and each has a test that fails without it:
+
+1. **The view holds only the past.** `PointInTimeView` is filled event by event,
+   so there is no future inside the object a strategy receives.
+2. **A bar is known when it closes.** A `KlineEvent` stamped before its
+   `close_time` is refused.
+3. **An order trades later than the decision.** It cannot be dated back, cannot
+   be filled by the event it reacts to, and cannot use a bar that opened before
+   it was active.
+4. **The future is changed and the past must not move.** `audit_decisions`
+   (for vectorised rules) and `audit_strategy` (for replayed ones) run the same
+   code again with everything after a moment removed, then replaced by nonsense.
+   Any decision before that moment that changes has used the future. This needs
+   no list of known mistakes: it catches whole-sample medians, back-filled gaps,
+   centred windows and rules that depend on where the data ends.
+
+```python
+from hindsight.evaluation.future_blind import Table, audit_decisions
+from hindsight.execution.bars import BarCosts, Orders, fill_orders
+
+audit_decisions(my_rule, {"bars": Table(bars.closed_at, columns)}).raise_for_violations()
+trades = fill_orders(bars, orders, BarCosts(maker_bps=2, taker_bps=5, slippage_bps=5))
+```
+
+`fill_orders` and `follow_positions` are the fast way for millions of bars; a
+test replays the same orders in the event simulator and gets the same trades.
 
 ## Economic-information research (Rust + C++)
 
@@ -181,7 +213,7 @@ On `main`, [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds
 and deploys the same archive through GitHub Pages.
 
 Application line: built a point-in-time Hyperliquid ML evaluation harness with
-a 5/5 falsification suite and a live hash-stamped report:
+a 6/6 falsification suite and a live hash-stamped report:
 [zwc-11.github.io/Hindsight](https://zwc-11.github.io/Hindsight/).
 
 ## Benchmark Provenance
@@ -196,6 +228,15 @@ The current real-data proof artifact is the local Hyperliquid Phase 0 flagship:
 It covers BTC/ETH/SOL over thirty local lake dates and commits benchmark output,
 falsification output, report hashes, and source-file hashes only. Raw market data
 is not redistributed.
+
+**Correction (24 December 2026).** Three of its eight policies,
+`large_trade_filter`, `small_trade_filter` and `price_above_median`, compared
+each trade with the median of the whole sample, future included, and the two size
+filters used the size of the very trade that filled the quote. Their published
+numbers, and the PBO computed over all eight, should not be relied on until the
+benchmark has been run again. The code now uses past medians and the size of the
+trade before, and the benchmark refuses to run a policy that fails
+`audit_quote_policies`. The other five policies are unaffected.
 
 ## Related Work
 

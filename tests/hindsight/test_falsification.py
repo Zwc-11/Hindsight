@@ -26,6 +26,7 @@ EXPECTED_PROBE = {
     "survivorship": "survivorship",
     "fold_contamination": "temporal_overlap",
     "fee_slippage_zeroing": "zero_cost_execution",
+    "whole_sample_statistic": "future_dependence",
 }
 
 
@@ -34,9 +35,9 @@ EXPECTED_PROBE = {
 # --------------------------------------------------------------------------- #
 
 
-def test_all_five_defects_are_caught() -> None:
+def test_all_defects_are_caught() -> None:
     result = run_falsification(sample_root=SAMPLE)
-    assert len(result.cases) == 5
+    assert len(result.cases) == 6
     assert result.all_caught is True
     assert all(case.caught for case in result.cases)
     assert {case.defect: case.probe for case in result.cases} == EXPECTED_PROBE
@@ -125,13 +126,13 @@ def test_probe_zero_cost_execution() -> None:
 def test_payload_and_writer_roundtrip(tmp_path: Path) -> None:
     result = run_falsification(sample_root=SAMPLE)
     payload = falsification_payload(result)
-    assert payload["schema_version"] == "1.1.0"
-    assert payload["expected_defects"] == 5
+    assert payload["schema_version"] == "1.2.0"
+    assert payload["expected_defects"] == 6
     assert payload["sample_rows"] == 8
     assert payload["target_name"] == "markout_bps_10s"
     assert payload["all_caught"] is True
-    assert payload["defects"] == 5
-    assert payload["caught"] == 5
+    assert payload["defects"] == 6
+    assert payload["caught"] == 6
     assert all(case["detail"] for case in payload["cases"])
     assert all(case["evidence_count"] >= 1 for case in payload["cases"])
     out = tmp_path / "falsification.json"
@@ -143,7 +144,7 @@ def test_cli_falsify_succeeds_and_writes_matrix(tmp_path: Path) -> None:
     assert main(["falsify", "--output-dir", str(tmp_path), "--limit", "8"]) == 0
     data = json.loads((tmp_path / "falsification.json").read_text(encoding="utf-8"))
     assert data["all_caught"] is True
-    assert data["caught"] == data["defects"] == 5
+    assert data["caught"] == data["defects"] == 6
 
 
 def test_cli_falsify_returns_nonzero_when_a_defect_escapes(

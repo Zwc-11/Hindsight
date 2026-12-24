@@ -9,12 +9,14 @@ Current explicit cuts:
 - No latency-distribution modeling.
 - No order-book-depth walking in the execution model.
 - No claim of exchange-wide or multi-venue coverage from the bundled samples.
-- Funding uses a configured flat rate, not a historical funding curve.
+- Funding uses a configured flat rate unless the charged rates are passed in.
+- The future-blind audit compares runs at sampled moments; a peek so rare that no
+  sampled moment falls on it can escape. Raise `cuts` for a final check.
 - Bundled sample data is synthetic and only proves the offline workflow.
 
 Execution assumptions are intentionally simple and disclosed: market orders fill
 as takers at the touch when top-of-book is available, limit orders fill as makers
-when a print crosses the limit, fills are participation-capped, and configured
+when a print goes strictly through the limit, fills are participation-capped, and configured
 fees, slippage, latency, and funding are applied deterministically.
 
 The default demo/run fee values match Hyperliquid's published base perps tier as

@@ -140,7 +140,7 @@ def test_falsification_block_is_present_and_all_caught(tmp_path: Path) -> None:
     fals = _demo_report(tmp_path)["falsification"]
     assert fals["available"] is True
     assert fals["all_caught"] is True
-    assert fals["defects"] == fals["caught"] == 5
+    assert fals["defects"] == fals["caught"] == 6
     defects = {case["defect"] for case in fals["cases"]}
     assert "label_lookahead" in defects
     assert "survivorship" in defects

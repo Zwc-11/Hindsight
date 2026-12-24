@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import insort
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from itertools import groupby
 
 from hindsight.core.hashing import run_hash
 from hindsight.data.hyperliquid_adapter import HyperliquidMarkoutRecord
@@ -166,8 +169,11 @@ def phase0_policy_suite(records: list[HyperliquidMarkoutRecord]) -> tuple[QuoteP
 
     if not records:
         raise ValueError("phase0 policy suite requires at least one record")
-    size_median = _median([record.quantity for record in records])
-    price_median = _median([record.price for record in records])
+    # A quote is placed before the trade that fills it, so a rule may know the size of the trade
+    # before, never of its own, and may compare only with what had been seen by then.
+    sizes = _size_before(records)
+    usual_size = _medians_before(records, lambda record: record.quantity)
+    usual_price = _medians_before(records, lambda record: record.price)
     return (
         quote_all_policy(len(records)),
         maker_side_policy(records),
@@ -188,17 +194,26 @@ def phase0_policy_suite(records: list[HyperliquidMarkoutRecord]) -> tuple[QuoteP
         ),
         QuotePolicy(
             name="large_trade_filter",
-            quote_mask=tuple(record.quantity >= size_median for record in records),
-            feature_names=("quantity",),
+            quote_mask=tuple(
+                size is not None and usual is not None and size >= usual
+                for size, usual in zip(sizes, usual_size, strict=True)
+            ),
+            feature_names=("previous_quantity",),
         ),
         QuotePolicy(
             name="small_trade_filter",
-            quote_mask=tuple(record.quantity < size_median for record in records),
-            feature_names=("quantity",),
+            quote_mask=tuple(
+                size is not None and usual is not None and size < usual
+                for size, usual in zip(sizes, usual_size, strict=True)
+            ),
+            feature_names=("previous_quantity",),
         ),
         QuotePolicy(
             name="price_above_median",
-            quote_mask=tuple(record.price >= price_median for record in records),
+            quote_mask=tuple(
+                usual is not None and record.price >= usual
+                for record, usual in zip(records, usual_price, strict=True)
+            ),
             feature_names=("price",),
         ),
     )
@@ -286,10 +301,43 @@ def _pbo_value(rows: tuple[BenchmarkRow, ...]) -> float | str:
     return probability_of_backtest_overfit(scores_by_policy)
 
 
-def _median(values: list[float]) -> float:
-    if not values:
-        raise ValueError("cannot take median of an empty sequence")
-    ordered = sorted(values)
+type _Read = Callable[[HyperliquidMarkoutRecord], float]
+
+
+def _size_before(records: list[HyperliquidMarkoutRecord]) -> list[float | None]:
+    """For each record, the size of the last trade of the same symbol at an earlier moment."""
+    return _from_the_past(records, lambda record: record.quantity, lambda seen, last: last)
+
+
+def _medians_before(records: list[HyperliquidMarkoutRecord], read: _Read) -> list[float | None]:
+    """For each record, the median over the same symbol's records of earlier moments."""
+    return _from_the_past(records, read, lambda seen, last: _median(seen))
+
+
+def _from_the_past(
+    records: list[HyperliquidMarkoutRecord],
+    read: _Read,
+    summary: Callable[[list[float], float], float],
+) -> list[float | None]:
+    """`summary` of the sorted earlier values and the latest one; None before there are any."""
+    out: list[float | None] = [None] * len(records)
+    order = sorted(range(len(records)), key=lambda index: records[index].timestamp)
+    seen: dict[str, list[float]] = {}
+    last: dict[str, float] = {}
+    for _, moment in groupby(order, key=lambda index: records[index].timestamp):
+        now = list(moment)  # records of one moment do not know each other
+        for index in now:
+            symbol = records[index].symbol
+            if symbol in seen:
+                out[index] = summary(seen[symbol], last[symbol])
+        for index in now:
+            symbol = records[index].symbol
+            last[symbol] = read(records[index])
+            insort(seen.setdefault(symbol, []), last[symbol])
+    return out
+
+
+def _median(ordered: list[float]) -> float:
     midpoint = len(ordered) // 2
     if len(ordered) % 2:
         return ordered[midpoint]
