@@ -97,3 +97,8 @@ def test_probe_lookahead_perturbation_validates_lengths() -> None:
             perturbed_predictions=(0.1, 0.2),
             tolerance=0.0,
         )
+
+
+@pytest.mark.parametrize("name", ["future_return_bps", "fwd_ret_1", "next_close"])
+def test_a_name_that_points_forward_is_target_leakage(name: str) -> None:
+    assert probe_target_leakage((name,), "markout_bps_10s")

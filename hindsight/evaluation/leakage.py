@@ -8,6 +8,7 @@ from typing import Literal
 from hindsight.evaluation.walk_forward import LabelInterval, WalkForwardFold
 
 Severity = Literal["hard", "soft"]
+FORWARD_NAMES = ("future_", "fwd_", "forward_", "next_", "lead_")
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +76,7 @@ def probe_target_leakage(
         index
         for index, name in enumerate(feature_names)
         if _normalize_name(name) == normalized_target
-        or _normalize_name(name).startswith(f"{normalized_target}_")
+        or _normalize_name(name).startswith((f"{normalized_target}_", *FORWARD_NAMES))
     )
     if not bad_indices:
         return ()

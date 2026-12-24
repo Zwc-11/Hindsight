@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -590,3 +590,18 @@ def test_funding_before_the_first_price_is_skipped() -> None:
         events=[depth, kline(90, 100)], strategy=NoopStrategy(), symbol="BTCUSDT"
     )
     assert result.warnings == ()
+
+
+def test_what_one_print_traded_is_shared_between_our_orders() -> None:
+    @dataclass
+    class Twice(EmitOnceStrategy):
+        def on_event(self, event: CanonicalEvent, view: PointInTimeView) -> Sequence[OrderIntent]:
+            orders = super().on_event(event, view)
+            return [*orders, *(replace(order, order_id="order-2") for order in orders)]
+
+    result = ExecutionSimulator(config()).run(
+        events=[kline(0, 100), agg_trade(60, price=99, quantity=1.5, sequence=10)],
+        strategy=Twice(OrderType.LIMIT, Side.BUY, quantity=1, limit_price=100),
+        symbol="BTCUSDT",
+    )
+    assert [fill.quantity for fill in result.fills] == [1.0, 0.5]

@@ -197,16 +197,20 @@ class ExecutionSimulator:
     ) -> list[Fill]:
         fills: list[Fill] = []
         remaining_orders: list[_ActiveOrder] = []
+        # What the event traded can be shared out once, however many of our orders it crosses.
+        left = _traded(event) * self._config.participation_cap
         for order in active_orders:
             if order.is_over(event.timestamp):
                 continue
             if event.timestamp < order.active_at:
                 remaining_orders.append(order)
                 continue
-            fill = self._fill_order(order=order, event=event)
+            fill = self._fill_order(order=order, event=event, left=left)
             if fill is not None:
                 fills.append(fill)
                 order.remaining_quantity -= fill.quantity
+                if fill.liquidity == "maker":
+                    left -= fill.quantity
             tried = fill is not None or isinstance(event, BookTickerEvent | KlineEvent)
             if tried and order.intent.time_in_force is TimeInForce.IOC:
                 continue  # whatever did not fill at once is cancelled
@@ -216,10 +220,12 @@ class ExecutionSimulator:
         active_orders[:] = remaining_orders
         return fills
 
-    def _fill_order(self, *, order: _ActiveOrder, event: CanonicalEvent) -> Fill | None:
+    def _fill_order(
+        self, *, order: _ActiveOrder, event: CanonicalEvent, left: float
+    ) -> Fill | None:
         if order.intent.order_type == OrderType.MARKET:
             return self._market_fill(order=order, event=event)
-        return self._limit_fill(order=order, event=event)
+        return self._limit_fill(order=order, event=event, left=left)
 
     def _market_fill(self, *, order: _ActiveOrder, event: CanonicalEvent) -> Fill | None:
         flags: tuple[str, ...] = ()
@@ -234,7 +240,9 @@ class ExecutionSimulator:
             return None
         return self._take(order=order, touch_price=touch_price, event=event, flags=flags)
 
-    def _limit_fill(self, *, order: _ActiveOrder, event: CanonicalEvent) -> Fill | None:
+    def _limit_fill(
+        self, *, order: _ActiveOrder, event: CanonicalEvent, left: float
+    ) -> Fill | None:
         limit_price = cast(float, order.intent.limit_price)
         flags: tuple[str, ...] = ()
         buys = order.intent.side == Side.BUY
@@ -253,14 +261,14 @@ class ExecutionSimulator:
             if event.open_time < order.active_at:
                 return None
             reached = event.low_price if buys else event.high_price
-            quantity, flags = event.volume, ("filled_inside_bar",)
+            flags = ("filled_inside_bar",)
         elif isinstance(event, AggTradeEvent | TradeEvent | HyperliquidFillEvent):
-            reached, quantity = event.price, event.quantity
+            reached = event.price
         else:
             return None
         if reached >= limit_price if buys else reached <= limit_price:
             return None
-        fill_quantity = min(order.remaining_quantity, quantity * self._config.participation_cap)
+        fill_quantity = min(order.remaining_quantity, left)
         if fill_quantity <= 0:
             return None
         return self._fill(
@@ -354,6 +362,14 @@ class ExecutionSimulator:
         portfolio.apply_funding(accrual.payment)
         if accrual.warning is not None:
             warnings.append(accrual.warning)
+
+
+def _traded(event: CanonicalEvent) -> float:
+    if isinstance(event, KlineEvent):
+        return event.volume
+    if isinstance(event, AggTradeEvent | TradeEvent | HyperliquidFillEvent):
+        return event.quantity
+    return 0.0
 
 
 def _mark_price(event: CanonicalEvent) -> float | None:
